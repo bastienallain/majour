@@ -100,7 +100,10 @@ func ParseDryRun(out string) (sections []Section, failed bool) {
 //
 // One run per step is what ties a step name to what it does: the dry-run
 // output only shows display titles, which do not match the names --only takes.
-func Detect(ctx context.Context, bin string) ([]Step, error) {
+//
+// settings is topgrade configuration to probe with, so that the commands
+// shown are the ones that will run. It must not enable or disable steps.
+func Detect(ctx context.Context, bin, settings string) ([]Step, error) {
 	help, err := exec.CommandContext(ctx, bin, "--help").Output()
 	if err != nil {
 		return nil, fmt.Errorf("running %s --help: %w", bin, err)
@@ -110,14 +113,23 @@ func Detect(ctx context.Context, bin string) ([]Step, error) {
 		return nil, err
 	}
 
-	// An empty config, so that steps disabled in the user's own topgrade
+	// A config of our own, so that steps disabled in the user's own topgrade
 	// config are still detected.
 	cfg, err := os.CreateTemp("", "majour-probe-*.toml")
 	if err != nil {
 		return nil, err
 	}
-	cfg.Close()
 	defer os.Remove(cfg.Name())
+	// topgrade rewrites a config that has no [misc] table to add one. With
+	// several probes reading the file at once, some would read it half
+	// written and fall back to defaults.
+	_, err = cfg.WriteString("[misc]\n" + settings)
+	if cerr := cfg.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return nil, err
+	}
 
 	base := []string{"--config", cfg.Name(), "--dry-run"}
 	for _, flag := range []string{noAskRetry, noSelfUpdate} {

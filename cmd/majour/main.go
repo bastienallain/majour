@@ -109,13 +109,22 @@ func findTopgrade() (string, error) {
 	return bin, nil
 }
 
-func detect(ctx context.Context) ([]topgrade.Step, error) {
+// skillsRunner is the package runner for topgrade's skills step on this
+// machine, "" for topgrade's default.
+func skillsRunner() string {
+	return config.PickSkillsRunner(func(program string) bool {
+		_, err := exec.LookPath(program)
+		return err == nil
+	})
+}
+
+func detect(ctx context.Context, runner string) ([]topgrade.Step, error) {
 	bin, err := findTopgrade()
 	if err != nil {
 		return nil, err
 	}
 	fmt.Fprintln(os.Stderr, "Detecting what topgrade can update on this machine…")
-	steps, err := topgrade.Detect(ctx, bin)
+	steps, err := topgrade.Detect(ctx, bin, config.RenderSkills(runner))
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +135,7 @@ func detect(ctx context.Context) ([]topgrade.Step, error) {
 }
 
 func cmdDetect(ctx context.Context) error {
-	steps, err := detect(ctx)
+	steps, err := detect(ctx, skillsRunner())
 	if err != nil {
 		return err
 	}

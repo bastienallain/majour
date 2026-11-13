@@ -53,7 +53,8 @@ func cmdInit(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	steps, err := detect(ctx)
+	runner := skillsRunner()
+	steps, err := detect(ctx, runner)
 	if err != nil {
 		return err
 	}
@@ -72,6 +73,9 @@ func cmdInit(ctx context.Context, args []string) error {
 	opts.Only = inDetectedOrder(steps, opts.Only)
 	if len(opts.Only) == 0 {
 		return errors.New("no step selected, nothing was written")
+	}
+	if slices.Contains(opts.Only, "skills") {
+		opts.SkillsRunner = runner
 	}
 
 	backup, err := config.Write(path, config.Render(opts), time.Now())

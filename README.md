@@ -28,6 +28,8 @@ The config goes to `$XDG_CONFIG_HOME/majour/topgrade.toml` (`~/.config/majour/to
 
 Only the steps you picked run. A tool installed later is not updated until you run `majour init` again.
 
+The `skills` step needs a package runner when the `skills` CLI is not installed. topgrade defaults to `npx`, which stops to ask before downloading. majour picks `bunx`, then `pnpx`, then `yarn dlx` when one is installed, and falls back to topgrade's default otherwise.
+
 ## Alias and reminder
 
 `majour init` also asks for an alias name and how old the last update may get before you are reminded. Both come from one line in your shell startup file:

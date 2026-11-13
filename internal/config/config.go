@@ -22,6 +22,10 @@ type Options struct {
 	Only []string
 	// Cleanup makes topgrade remove old versions and caches after updating.
 	Cleanup bool
+	// SkillsRunner is the package runner topgrade uses for the `skills` CLI
+	// when it is not installed: "bun", "pnpm", "yarn" or "npm". Empty keeps
+	// topgrade's default, which is npm.
+	SkillsRunner string
 }
 
 const header = "# Written by `majour init`. Run it again to change this file; manual edits are overwritten.\n"
@@ -51,12 +55,43 @@ func Render(opts Options) string {
 	b.WriteString("\n[misc]\n")
 	fmt.Fprintf(&b, "only = [%s]\n", strings.Join(quoted, ", "))
 	fmt.Fprintf(&b, "cleanup = %t\n", opts.Cleanup)
+	b.WriteString(RenderSkills(opts.SkillsRunner))
 	return b.String()
+}
+
+// RenderSkills is the [skills] table for runner, or "" when runner is empty.
+func RenderSkills(runner string) string {
+	if runner == "" {
+		return ""
+	}
+	return fmt.Sprintf("\n[skills]\npackage_manager = %s\n", strconv.Quote(runner))
+}
+
+// skillsRunners maps the program topgrade starts to the package_manager
+// value that selects it, in order of preference. npx comes last: it stops to
+// ask before downloading, and it bypasses the manager the user installs with.
+var skillsRunners = []struct{ program, manager string }{
+	{"bunx", "bun"},
+	{"pnpx", "pnpm"},
+	{"yarn", "yarn"},
+}
+
+// PickSkillsRunner chooses the runner from what is installed. has reports
+// whether a program is in PATH. It returns "" when only npx is left, which is
+// topgrade's default.
+func PickSkillsRunner(has func(program string) bool) string {
+	for _, r := range skillsRunners {
+		if has(r.program) {
+			return r.manager
+		}
+	}
+	return ""
 }
 
 var (
 	onlyRE    = regexp.MustCompile(`(?m)^only = \[(.*)\]$`)
 	cleanupRE = regexp.MustCompile(`(?m)^cleanup = (true|false)$`)
+	runnerRE  = regexp.MustCompile(`(?m)^package_manager = "([a-z]+)"$`)
 )
 
 // Load reads back a config written by Render. It reports found=false when
@@ -78,6 +113,9 @@ func Load(path string) (opts Options, found bool, err error) {
 	}
 	if m := cleanupRE.FindSubmatch(data); m != nil {
 		opts.Cleanup = string(m[1]) == "true"
+	}
+	if m := runnerRE.FindSubmatch(data); m != nil {
+		opts.SkillsRunner = string(m[1])
 	}
 	return opts, true, nil
 }

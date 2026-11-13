@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -31,6 +32,49 @@ cleanup = true
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Load = %+v, want %+v", got, want)
+	}
+}
+
+func TestRenderSkillsRunnerRoundTrip(t *testing.T) {
+	want := Options{Only: []string{"skills"}, SkillsRunner: "bun"}
+	rendered := Render(want)
+
+	const expected = header + `
+[misc]
+only = ["skills"]
+cleanup = false
+
+[skills]
+package_manager = "bun"
+`
+	if rendered != expected {
+		t.Fatalf("Render:\n%s\nwant:\n%s", rendered, expected)
+	}
+	got, _, err := loadString(t, rendered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Load = %+v, want %+v", got, want)
+	}
+}
+
+func TestPickSkillsRunner(t *testing.T) {
+	cases := []struct {
+		installed []string
+		want      string
+	}{
+		{[]string{"npx", "pnpx", "bunx"}, "bun"},
+		{[]string{"npx", "pnpx", "yarn"}, "pnpm"},
+		{[]string{"npx", "yarn"}, "yarn"},
+		{[]string{"npx"}, ""},
+		{nil, ""},
+	}
+	for _, c := range cases {
+		got := PickSkillsRunner(func(p string) bool { return slices.Contains(c.installed, p) })
+		if got != c.want {
+			t.Errorf("installed %v: got %q, want %q", c.installed, got, c.want)
+		}
 	}
 }
 
