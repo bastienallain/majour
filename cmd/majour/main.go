@@ -2,8 +2,16 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"os/signal"
+	"syscall"
+
+	"github.com/bastienallain/majour/internal/config"
+	"github.com/bastienallain/majour/internal/topgrade"
 )
 
 // version is overridden at build time with -ldflags "-X main.version=...".
@@ -12,30 +20,127 @@ var version = "dev"
 const usage = `majour — interactive setup and scheduling for topgrade.
 
 Usage:
-  majour version    Print the version.
-  majour help       Show this help.
-
-Nothing else is implemented yet.
+  majour init [--yes]   Detect what can be updated, pick the steps, write the config.
+                        --yes keeps the suggested selection without asking.
+  majour detect         Print what topgrade would update on this machine. Changes nothing.
+  majour run [ARGS]     Update now with the config written by init.
+                        ARGS are passed to topgrade (for example --dry-run).
+  majour version        Print the version.
+  majour help           Show this help.
 `
 
+const topgradeMissing = `topgrade is not installed, and majour needs it to do the updates.
+Install it first, for example with "brew install topgrade".
+Other methods: https://github.com/topgrade-rs/topgrade#installation`
+
 func main() {
-	os.Exit(run(os.Args[1:]))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:])
+	stop()
+	os.Exit(code)
 }
 
-func run(args []string) int {
+func run(ctx context.Context, args []string) int {
 	if len(args) == 0 {
 		fmt.Print(usage)
 		return 0
 	}
+	var err error
 	switch args[0] {
+	case "init":
+		err = cmdInit(ctx, args[1:])
+	case "detect":
+		err = cmdDetect(ctx)
+	case "run":
+		err = cmdRun(args[1:])
 	case "version", "--version", "-V":
 		fmt.Println("majour", version)
-		return 0
 	case "help", "--help", "-h":
 		fmt.Print(usage)
-		return 0
 	default:
 		fmt.Fprintf(os.Stderr, "majour: unknown command %q\n\n%s", args[0], usage)
 		return 2
 	}
+	var usageErr usageError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &usageErr):
+		fmt.Fprintf(os.Stderr, "majour: %v\n\n%s", err, usage)
+		return 2
+	case errors.Is(err, errCancelled):
+		fmt.Fprintln(os.Stderr, "Cancelled, nothing was written.")
+		return 130
+	default:
+		fmt.Fprintf(os.Stderr, "majour: %v\n", err)
+		return 1
+	}
+}
+
+// usageError is a wrong invocation, reported with the help text and exit code 2.
+type usageError string
+
+func (e usageError) Error() string { return string(e) }
+
+var errCancelled = errors.New("cancelled")
+
+func findTopgrade() (string, error) {
+	bin, err := exec.LookPath("topgrade")
+	if err != nil {
+		return "", errors.New(topgradeMissing)
+	}
+	return bin, nil
+}
+
+func detect(ctx context.Context) ([]topgrade.Step, error) {
+	bin, err := findTopgrade()
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintln(os.Stderr, "Detecting what topgrade can update on this machine…")
+	steps, err := topgrade.Detect(ctx, bin)
+	if err != nil {
+		return nil, err
+	}
+	if len(steps) == 0 {
+		return nil, errors.New("topgrade found nothing to update on this machine")
+	}
+	return steps, nil
+}
+
+func cmdDetect(ctx context.Context) error {
+	steps, err := detect(ctx)
+	if err != nil {
+		return err
+	}
+	for _, s := range steps {
+		fmt.Println(s.Key)
+		if s.Failed {
+			fmt.Println("  could not be checked (is the tool running?)")
+		}
+		for _, sec := range s.Sections {
+			for _, c := range sec.Commands {
+				fmt.Printf("  %s: %s\n", sec.Title, c)
+			}
+		}
+	}
+	return nil
+}
+
+func cmdRun(args []string) error {
+	bin, err := findTopgrade()
+	if err != nil {
+		return err
+	}
+	path, err := config.Path()
+	if err != nil {
+		return err
+	}
+	if _, found, err := config.Load(path); err != nil {
+		return err
+	} else if !found {
+		return fmt.Errorf("no config at %s yet: run `majour init` first", path)
+	}
+	argv := append([]string{"topgrade", "--config", path}, args...)
+	return syscall.Exec(bin, argv, os.Environ())
 }
