@@ -53,8 +53,16 @@ func cmdInit(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	runner := skillsRunner()
-	steps, err := detect(ctx, runner)
+	installed := installedManagers()
+	manager := config.DefaultPackageManager(previous.PackageManager, installed)
+	// Asked before detecting, so the checklist shows the commands that
+	// choice leads to.
+	if !yes && len(installed) > 1 {
+		if err := askManager(ctx, installed, &manager); err != nil {
+			return err
+		}
+	}
+	steps, err := detect(ctx, manager)
 	if err != nil {
 		return err
 	}
@@ -74,9 +82,7 @@ func cmdInit(ctx context.Context, args []string) error {
 	if len(opts.Only) == 0 {
 		return errors.New("no step selected, nothing was written")
 	}
-	if slices.Contains(opts.Only, "skills") {
-		opts.SkillsRunner = runner
-	}
+	opts.PackageManager = manager
 
 	backup, err := config.Write(path, config.Render(opts), time.Now())
 	if err != nil {
@@ -202,6 +208,23 @@ func inDetectedOrder(steps []topgrade.Step, selected []string) []string {
 		}
 	}
 	return keys
+}
+
+func askManager(ctx context.Context, installed []string, manager *string) error {
+	options := make([]huh.Option[string], len(installed))
+	for i, name := range installed {
+		options[i] = huh.NewOption(name, name)
+	}
+	err := huh.NewForm(huh.NewGroup(huh.NewSelect[string]().
+		Title("Which JavaScript package manager should updates go through?").
+		Description("Used where a tool lets majour choose: mise `npm:` tools and the skills CLI. Each manager still updates its own global packages.").
+		Options(options...).
+		Value(manager),
+	)).RunWithContext(ctx)
+	if errors.Is(err, huh.ErrUserAborted) || errors.Is(err, context.Canceled) {
+		return errCancelled
+	}
+	return err
 }
 
 func ask(ctx context.Context, steps []topgrade.Step, opts *config.Options, sh *userShell) error {

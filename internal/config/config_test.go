@@ -35,13 +35,13 @@ cleanup = true
 	}
 }
 
-func TestRenderSkillsRunnerRoundTrip(t *testing.T) {
-	want := Options{Only: []string{"skills"}, SkillsRunner: "bun"}
+func TestRenderPackageManagerRoundTrip(t *testing.T) {
+	want := Options{Only: []string{"mise"}, PackageManager: "bun"}
 	rendered := Render(want)
 
 	const expected = header + `
 [misc]
-only = ["skills"]
+only = ["mise"]
 cleanup = false
 
 [skills]
@@ -59,21 +59,39 @@ package_manager = "bun"
 	}
 }
 
-func TestPickSkillsRunner(t *testing.T) {
+func TestInstalledPackageManagers(t *testing.T) {
 	cases := []struct {
+		programs []string
+		want     []string
+	}{
+		{[]string{"npx", "pnpx", "bunx"}, []string{"bun", "pnpm", "npm"}},
+		{[]string{"npx", "pnpx"}, []string{"pnpm", "npm"}},
+		{[]string{"npx"}, []string{"npm"}},
+		{nil, nil},
+	}
+	for _, c := range cases {
+		got := InstalledPackageManagers(func(p string) bool { return slices.Contains(c.programs, p) })
+		if !slices.Equal(got, c.want) {
+			t.Errorf("programs %v: got %v, want %v", c.programs, got, c.want)
+		}
+	}
+}
+
+func TestDefaultPackageManager(t *testing.T) {
+	installed := []string{"bun", "pnpm", "npm"}
+	cases := []struct {
+		previous  string
 		installed []string
 		want      string
 	}{
-		{[]string{"npx", "pnpx", "bunx"}, "bun"},
-		{[]string{"npx", "pnpx", "yarn"}, "pnpm"},
-		{[]string{"npx", "yarn"}, "yarn"},
-		{[]string{"npx"}, ""},
-		{nil, ""},
+		{"", installed, "bun"},
+		{"npm", installed, "npm"},
+		{"pnpm", []string{"bun", "npm"}, "bun"}, // pnpm was removed since
+		{"bun", nil, ""},
 	}
 	for _, c := range cases {
-		got := PickSkillsRunner(func(p string) bool { return slices.Contains(c.installed, p) })
-		if got != c.want {
-			t.Errorf("installed %v: got %q, want %q", c.installed, got, c.want)
+		if got := DefaultPackageManager(c.previous, c.installed); got != c.want {
+			t.Errorf("previous %q, installed %v: got %q, want %q", c.previous, c.installed, got, c.want)
 		}
 	}
 }

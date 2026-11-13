@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -109,22 +111,25 @@ func findTopgrade() (string, error) {
 	return bin, nil
 }
 
-// skillsRunner is the package runner for topgrade's skills step on this
-// machine, "" for topgrade's default.
-func skillsRunner() string {
-	return config.PickSkillsRunner(func(program string) bool {
+// miseManagerEnv is the mise setting that picks the package manager for its
+// `npm:` tools. Values checked against mise 2026.11.7.
+const miseManagerEnv = "MISE_NPM_PACKAGE_MANAGER"
+
+// installedManagers lists the package managers found in PATH, preferred first.
+func installedManagers() []string {
+	return config.InstalledPackageManagers(func(program string) bool {
 		_, err := exec.LookPath(program)
 		return err == nil
 	})
 }
 
-func detect(ctx context.Context, runner string) ([]topgrade.Step, error) {
+func detect(ctx context.Context, manager string) ([]topgrade.Step, error) {
 	bin, err := findTopgrade()
 	if err != nil {
 		return nil, err
 	}
 	fmt.Fprintln(os.Stderr, "Detecting what topgrade can update on this machine…")
-	steps, err := topgrade.Detect(ctx, bin, config.RenderSkills(runner))
+	steps, err := topgrade.Detect(ctx, bin, config.RenderPackageManager(manager))
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +140,12 @@ func detect(ctx context.Context, runner string) ([]topgrade.Step, error) {
 }
 
 func cmdDetect(ctx context.Context) error {
-	steps, err := detect(ctx, skillsRunner())
+	// Show the commands a run would use: the saved choice when there is one.
+	var previous config.Options
+	if path, err := config.Path(); err == nil {
+		previous, _, _ = config.Load(path)
+	}
+	steps, err := detect(ctx, config.DefaultPackageManager(previous.PackageManager, installedManagers()))
 	if err != nil {
 		return err
 	}
@@ -162,13 +172,16 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, found, err := config.Load(path); err != nil {
+	opts, found, err := config.Load(path)
+	if err != nil {
 		return err
-	} else if !found {
+	}
+	if !found {
 		return fmt.Errorf("no config at %s yet: run `majour init` first", path)
 	}
 	cmd := exec.Command(bin, append([]string{"--config", path}, args...)...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	cmd.Env = runEnv(os.Environ(), opts.PackageManager)
 	// Ctrl-C reaches topgrade directly through the terminal; majour only
 	// waits for it to finish.
 	err = cmd.Run()
@@ -185,6 +198,20 @@ func cmdRun(args []string) error {
 		}
 	}
 	return nil
+}
+
+// runEnv is the environment topgrade runs in. The chosen package manager is
+// passed to mise for this run only, and a value the user exported wins.
+func runEnv(env []string, manager string) []string {
+	if manager == "" {
+		return env
+	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, miseManagerEnv+"=") {
+			return env
+		}
+	}
+	return append(slices.Clip(env), miseManagerEnv+"="+manager)
 }
 
 // updates reports whether a topgrade run with these arguments really

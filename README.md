@@ -28,7 +28,14 @@ The config goes to `$XDG_CONFIG_HOME/majour/topgrade.toml` (`~/.config/majour/to
 
 Only the steps you picked run. A tool installed later is not updated until you run `majour init` again.
 
-The `skills` step needs a package runner when the `skills` CLI is not installed. topgrade defaults to `npx`, which stops to ask before downloading. majour picks `bunx`, then `pnpx`, then `yarn dlx` when one is installed, and falls back to topgrade's default otherwise.
+### Package manager
+
+When more than one of bun, pnpm and npm is installed, `majour init` asks which one updates should go through. The choice applies where a tool lets majour decide:
+
+- mise `npm:` tools: `majour run` sets `MISE_NPM_PACKAGE_MANAGER` for that run. Your mise settings are not changed, and a value you exported yourself wins.
+- the `skills` step, when the `skills` CLI is not installed: `bunx`, `pnpx` or `npx`.
+
+Each manager still updates its own global packages through its own step (`bun_packages`, `pnpm`, `node`).
 
 ## Alias and reminder
 

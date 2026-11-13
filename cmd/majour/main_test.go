@@ -17,3 +17,21 @@ func TestUpdates(t *testing.T) {
 		}
 	}
 }
+
+func TestRunEnv(t *testing.T) {
+	base := []string{"PATH=/bin"}
+	if got := runEnv(base, ""); len(got) != 1 {
+		t.Errorf("no manager chosen: got %v, want the environment unchanged", got)
+	}
+	got := runEnv(base, "bun")
+	if len(got) != 2 || got[1] != "MISE_NPM_PACKAGE_MANAGER=bun" {
+		t.Errorf("got %v, want the mise setting appended", got)
+	}
+	if len(base) != 1 {
+		t.Errorf("the caller's environment was modified: %v", base)
+	}
+	exported := []string{"PATH=/bin", "MISE_NPM_PACKAGE_MANAGER=pnpm"}
+	if got := runEnv(exported, "bun"); len(got) != 2 || got[1] != "MISE_NPM_PACKAGE_MANAGER=pnpm" {
+		t.Errorf("got %v, want the exported value kept", got)
+	}
+}
