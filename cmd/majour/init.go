@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"charm.land/huh/v2"
 
 	"github.com/bastienallain/majour/internal/config"
+	"github.com/bastienallain/majour/internal/shell"
 	"github.com/bastienallain/majour/internal/topgrade"
 )
 
@@ -59,8 +62,9 @@ func cmdInit(ctx context.Context, args []string) error {
 		Only:    suggest(steps, previous, hasPrevious),
 		Cleanup: !hasPrevious || previous.Cleanup,
 	}
+	sh := findShell()
 	if !yes {
-		if err := ask(ctx, steps, &opts); err != nil {
+		if err := ask(ctx, steps, &opts, &sh); err != nil {
 			return err
 		}
 	}
@@ -79,6 +83,91 @@ func cmdInit(ctx context.Context, args []string) error {
 		fmt.Printf("The previous version is kept as %s.\n", backup)
 	}
 	fmt.Println("Run `majour run` to update now, or `majour run --dry-run` to see the commands first.")
+	if yes {
+		return nil
+	}
+	return setupShell(ctx, sh)
+}
+
+// userShell is the login shell and what majour has, or would put, in its
+// startup file.
+type userShell struct {
+	kind      shell.Kind
+	supported bool
+	rcPath    string
+	settings  shell.Settings
+	installed bool // a majour block is already in the startup file
+}
+
+var defaultShellSettings = shell.Settings{Alias: "up", RemindDays: 7}
+
+func findShell() userShell {
+	sh := userShell{settings: defaultShellSettings}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return sh
+	}
+	if sh.kind, sh.supported = shell.ParseKind(os.Getenv("SHELL")); !sh.supported {
+		return sh
+	}
+	if sh.rcPath, err = shell.RCPath(sh.kind, runtime.GOOS, home, os.Getenv); err != nil {
+		sh.supported = false
+		return sh
+	}
+	if current, found := shell.Current(sh.rcPath); found {
+		sh.settings, sh.installed = current, true
+	}
+	return sh
+}
+
+// setupShell shows the line that enables the alias and the reminder, and
+// adds it to the startup file only if the user says so.
+func setupShell(ctx context.Context, sh userShell) error {
+	if !sh.supported {
+		fmt.Printf("\nNo alias or reminder: majour supports zsh, bash and fish, and $SHELL is %q.\n", os.Getenv("SHELL"))
+		return nil
+	}
+	if !sh.settings.Enabled() {
+		if sh.installed {
+			fmt.Printf("\nNo alias and no reminder chosen. Remove the majour block from %s to turn the old ones off.\n", sh.rcPath)
+		}
+		return nil
+	}
+	line := shell.Line(sh.kind, sh.settings)
+	fmt.Printf("\nThe alias and the reminder need this line in %s:\n\n  %s\n\n", sh.rcPath, line)
+
+	add := false
+	err := huh.NewForm(huh.NewGroup(huh.NewConfirm().
+		Title(fmt.Sprintf("Add it to %s now?", sh.rcPath)).
+		Description("It goes in a marked block that majour replaces on the next init. Nothing else in the file changes.").
+		Value(&add),
+	)).RunWithContext(ctx)
+	if errors.Is(err, huh.ErrUserAborted) || errors.Is(err, context.Canceled) {
+		add = false
+	} else if err != nil {
+		return err
+	}
+	if !add {
+		fmt.Println("Left alone. Add the line yourself, then open a new terminal.")
+		return nil
+	}
+	if err := shell.Install(sh.rcPath, line); err != nil {
+		return err
+	}
+	fmt.Printf("Added to %s. Open a new terminal to use it.\n", sh.rcPath)
+	return nil
+}
+
+func validateAlias(name string) error {
+	if name == "" {
+		return nil
+	}
+	if !shell.ValidAlias(name) {
+		return errors.New("use letters, digits, - and _, starting with a letter")
+	}
+	if path, err := exec.LookPath(name); err == nil {
+		return fmt.Errorf("%s is already a command (%s); pick another name", name, path)
+	}
 	return nil
 }
 
@@ -111,7 +200,7 @@ func inDetectedOrder(steps []topgrade.Step, selected []string) []string {
 	return keys
 }
 
-func ask(ctx context.Context, steps []topgrade.Step, opts *config.Options) error {
+func ask(ctx context.Context, steps []topgrade.Step, opts *config.Options, sh *userShell) error {
 	options := make([]huh.Option[string], len(steps))
 	for i, s := range steps {
 		options[i] = huh.NewOption(label(s), s.Key).Selected(slices.Contains(opts.Only, s.Key))
@@ -124,14 +213,34 @@ func ask(ctx context.Context, steps []topgrade.Step, opts *config.Options) error
 	if len(steps) > listHeight {
 		list = list.Height(listHeight)
 	}
-	form := huh.NewForm(huh.NewGroup(
+	groups := []*huh.Group{huh.NewGroup(
 		list,
 		huh.NewConfirm().
 			Title("Clean up after updating?").
 			Description("Removes old versions and caches (brew cleanup, mise prune…). Rolling back a bad update gets harder.").
 			Value(&opts.Cleanup),
-	))
-	err := form.RunWithContext(ctx)
+	)}
+	if sh.supported {
+		groups = append(groups, huh.NewGroup(
+			huh.NewInput().
+				Title("Alias to start an update").
+				Description("The command you will type. Leave empty for no alias.").
+				Validate(validateAlias).
+				Value(&sh.settings.Alias),
+			huh.NewSelect[int]().
+				Title("Remind me when the last update is older than").
+				Description("One line when you open a terminal, at most twice a day. Nothing runs by itself.").
+				Options(
+					huh.NewOption("a day", 1),
+					huh.NewOption("a week", 7),
+					huh.NewOption("two weeks", 14),
+					huh.NewOption("a month", 30),
+					huh.NewOption("never remind me", 0),
+				).
+				Value(&sh.settings.RemindDays),
+		))
+	}
+	err := huh.NewForm(groups...).RunWithContext(ctx)
 	if errors.Is(err, huh.ErrUserAborted) || errors.Is(err, context.Canceled) {
 		return errCancelled
 	}

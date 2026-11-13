@@ -9,8 +9,10 @@ import (
 	"os/exec"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/bastienallain/majour/internal/config"
+	"github.com/bastienallain/majour/internal/state"
 	"github.com/bastienallain/majour/internal/topgrade"
 )
 
@@ -20,11 +22,15 @@ var version = "dev"
 const usage = `majour — interactive setup and scheduling for topgrade.
 
 Usage:
-  majour init [--yes]   Detect what can be updated, pick the steps, write the config.
-                        --yes keeps the suggested selection without asking.
+  majour init [--yes]   Detect what can be updated, pick the steps, write the config,
+                        then set up the shell alias and the reminder.
+                        --yes keeps the suggested steps and skips the shell setup.
   majour detect         Print what topgrade would update on this machine. Changes nothing.
   majour run [ARGS]     Update now with the config written by init.
                         ARGS are passed to topgrade (for example --dry-run).
+  majour shell SHELL [--alias NAME] [--remind DAYS]
+                        Print the alias and the reminder for zsh, bash or fish.
+                        Meant to be evaluated from the shell startup file.
   majour version        Print the version.
   majour help           Show this help.
 `
@@ -53,6 +59,8 @@ func run(ctx context.Context, args []string) int {
 		err = cmdDetect(ctx)
 	case "run":
 		err = cmdRun(args[1:])
+	case "shell":
+		err = cmdShell(args[1:])
 	case "version", "--version", "-V":
 		fmt.Println("majour", version)
 	case "help", "--help", "-h":
@@ -62,9 +70,12 @@ func run(ctx context.Context, args []string) int {
 		return 2
 	}
 	var usageErr usageError
+	var exitErr exitError
 	switch {
 	case err == nil:
 		return 0
+	case errors.As(err, &exitErr):
+		return int(exitErr)
 	case errors.As(err, &usageErr):
 		fmt.Fprintf(os.Stderr, "majour: %v\n\n%s", err, usage)
 		return 2
@@ -81,6 +92,12 @@ func run(ctx context.Context, args []string) int {
 type usageError string
 
 func (e usageError) Error() string { return string(e) }
+
+// exitError carries topgrade's own exit code out of `majour run`; topgrade
+// has already explained the failure.
+type exitError int
+
+func (e exitError) Error() string { return fmt.Sprintf("topgrade exited with code %d", int(e)) }
 
 var errCancelled = errors.New("cancelled")
 
@@ -141,6 +158,40 @@ func cmdRun(args []string) error {
 	} else if !found {
 		return fmt.Errorf("no config at %s yet: run `majour init` first", path)
 	}
-	argv := append([]string{"topgrade", "--config", path}, args...)
-	return syscall.Exec(bin, argv, os.Environ())
+	cmd := exec.Command(bin, append([]string{"--config", path}, args...)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	// Ctrl-C reaches topgrade directly through the terminal; majour only
+	// waits for it to finish.
+	err = cmd.Run()
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit):
+		return exitError(exit.ExitCode())
+	case err != nil:
+		return err
+	}
+	if updates(args) {
+		if err := state.WriteTime(state.LastRun, time.Now()); err != nil {
+			fmt.Fprintf(os.Stderr, "majour: could not record this update, the reminder will be off: %v\n", err)
+		}
+	}
+	return nil
+}
+
+// updates reports whether a topgrade run with these arguments really
+// updates the machine, as opposed to a dry run or an informational flag.
+// Only real, successful runs reset the reminder.
+func updates(args []string) bool {
+	for i, a := range args {
+		switch a {
+		case "-n", "--dry-run", "--run-type=dry", "-h", "--help", "-V", "--version",
+			"--edit-config", "--config-reference":
+			return false
+		case "-r", "--run-type":
+			if i+1 < len(args) && args[i+1] == "dry" {
+				return false
+			}
+		}
+	}
+	return true
 }
